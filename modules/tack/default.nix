@@ -75,6 +75,8 @@ let
       runtimeInputs = [
         (cfg.package pkgs)
         pkgs.coreutils
+        pkgs.jq
+        pkgs.yj
       ];
       text = ''
         TACK_DIR=${lib.escapeShellArg tackDir}
@@ -83,7 +85,38 @@ let
         cp ${pkgs.writeText "pins.toml" pinsToml} "$TACK_DIR/${cfg.pinsFile}"
         chmod +w "$TACK_DIR/${cfg.pinsFile}"
         [ -e "$TACK_DIR/default.nix" ] || tack init --resolver
-        exec tack update "$@"
+        if [ "$#" -gt 0 ]; then
+          exec tack update "$@"
+        fi
+        LOCK_FILE="$TACK_DIR/pins.lock.json"
+        if [ -f "$LOCK_FILE" ]; then
+          CHANGED_INPUTS=$(
+            jq -rn \
+              --argjson pins "$(yj -t < "$TACK_DIR/${cfg.pinsFile}")" \
+              --slurpfile lock "$LOCK_FILE" '
+              def norm:
+                if type == "object" then
+                  del(.rev, .hash, .narHash, .lastModified)
+                else
+                  .
+                end;
+              ($pins.pins // $pins) as $p |
+              ($lock[0].pins // $lock[0]) as $l |
+              $p | keys[] | select(
+                ($l[.] == null) or (($p[.] | norm) != ($l[.] | norm))
+              )
+            '
+          )
+          if [ -n "$CHANGED_INPUTS" ]; then
+            echo "Updating or changing new inputs:"
+            echo "$CHANGED_INPUTS"
+            exec tack update "$CHANGED_INPUTS"
+          else
+            echo "No any new inputs: write-tack -- --all"
+            exit 0
+          fi
+        fi
+        exec tack update
       '';
     };
 in
